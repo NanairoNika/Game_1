@@ -644,8 +644,9 @@ export class GameScene extends Phaser.Scene {
       this.tryPlace(cx, cy);
       return;
     }
-    if (this.phase === 'choose' && this.crossing) {
-      if (!u || u === this.selected || !this.fresh.includes(u)) return;
+    if ((this.phase === 'choose' || this.phase === 'wave') && this.crossing) {
+      const pool = this.phase === 'choose' ? this.fresh : this.fighters();
+      if (!u || u === this.selected || !pool.includes(u)) return;
       const i = this.partners.indexOf(u);
       if (i >= 0) this.partners.splice(i, 1);
       else if (this.partners.length < 3) this.partners.push(u);
@@ -745,6 +746,67 @@ export class GameScene extends Phaser.Scene {
     this.keep(sel);
   }
 
+  /** Lists hybrid recipes involving `sel` that can be completed right now using `pool`. */
+  private hybridRecipeHints(sel: Unit, pool: Unit[]): string {
+    const hints: string[] = [];
+    const matchesParent = (u: Unit, need: D.HybridParent) =>
+      need.hybrid
+        ? u.kind === 'hybrid' && u.hybrid === need.hybrid
+        : u.kind === 'mon' && u.sp === need.sp && u.level === need.level;
+    for (const h of D.HYBRIDS) {
+      const idx = h.parents.findIndex((need) => matchesParent(sel, need));
+      if (idx < 0) continue;
+      const restNeeds = h.parents.filter((_, i) => i !== idx);
+      const avail = pool.filter((u) => u !== sel);
+      const ok = restNeeds.every((need) => {
+        const j = avail.findIndex((u) => matchesParent(u, need));
+        if (j < 0) return false;
+        avail.splice(j, 1);
+        return true;
+      });
+      if (ok) hints.push(`• ${h.stats.name} = ${D.parentsText(h)}`);
+    }
+    if (!hints.length) return '';
+    const head = hints.slice(0, 3).join('\n');
+    return `\nМожно собрать сейчас:\n${head}${hints.length > 3 ? `\n…и ещё ${hints.length - 3}` : ''}`;
+  }
+
+  /** Merge existing towers on the board during wave combat into a hybrid (tier upgrades are not allowed in combat). */
+  private doBattleCross() {
+    const sel = this.selected;
+    if (!sel || this.phase !== 'wave' || !this.partners.length) return;
+    const res = this.crossResult([sel, ...this.partners]);
+    if (!res || !('hybrid' in res)) {
+      this.flash('В бою можно объединять только в гибрид!');
+      return;
+    }
+    const isNew = !this.bestiary.has(res.hybrid.id);
+    if (isNew) {
+      this.bestiary.add(res.hybrid.id);
+      saveBestiary(this.bestiary);
+      this.meta.cores += 1;
+      saveMeta(this.meta);
+    }
+    sel.kind = 'hybrid';
+    sel.hybrid = res.hybrid.id;
+    sel.sp = undefined;
+    sel.level = undefined;
+    sel.cd = 0;
+    for (const p of this.partners) {
+      p.kind = 'sealed';
+      p.sp = undefined;
+      p.level = undefined;
+      p.hybrid = undefined;
+      p.sealAt = undefined;
+      p.killKind = undefined;
+    }
+    this.crossing = false;
+    this.partners = [];
+    this.recalcAuras();
+    this.toast(`${isNew ? 'Новый гибрид! (+1💎)\n' : 'Синтез в бою!\n'}${res.hybrid.stats.name}`, '#ffd84a');
+    this.refresh();
+  }
+
   private keep(sel: Unit) {
     const now = this.time.now;
     // Shuffle the 4 execution animations so each rejected box shows a different effect one after another
@@ -804,6 +866,8 @@ export class GameScene extends Phaser.Scene {
     this.gold += D.WAVE_BONUS_BASE + this.wave;
     this.wave++;
     this.battle.shots = [];
+    this.crossing = false;
+    this.partners = [];
     if (this.wave > D.TOTAL_WAVES) {
       this.onLevelWin();
       return;
@@ -1129,13 +1193,14 @@ export class GameScene extends Phaser.Scene {
             const res = this.crossResult([sel!, ...this.partners]);
             if (res && 'level' in res) {
               previewLine = `\n→ Потомок: ${D.BASE[sel!.sp!].name}: ${D.LEVEL_NAMES[res.level]}`;
-            } else if (res && 'hybrid' in res && this.bestiary.has(res.hybrid.id)) {
+            } else if (res && 'hybrid' in res) {
               previewLine = `\n→ Гибрид: ${res.hybrid.stats.name}`;
             } else {
-              previewLine = '\n→ Результат: ???';
+              previewLine = '\n→ Несовместимая комбинация';
             }
           }
-          info = `${this.stats(sel!).name}\n× ${names.length ? names.join(', ') : '(нажмите на новых монстров)'}${previewLine}`;
+          const hints = !this.partners.length ? this.hybridRecipeHints(sel!, this.fresh) : '';
+          info = `${this.stats(sel!).name}\n× ${names.length ? names.join(', ') : '(нажмите на новых монстров)'}${previewLine}${hints}`;
           if (this.partners.length)
             specs.push({ label: `Скрестить (${this.partners.length + 1})`, color: 0x7a2a7a, cb: () => this.doCross() });
           specs.push({
@@ -1152,7 +1217,7 @@ export class GameScene extends Phaser.Scene {
         this.msg.setText('Оставьте одного. Остальных ликвидируют по очереди');
         if (!isFresh) {
           info =
-            'Нажмите на одного из новых монстров (подсвечены жёлтым).\nОдинаковые дают более взрослого потомка, а секретные комбинации дают гибридов.';
+            'Нажмите на одного из новых монстров (подсвечены жёлтым).\nОдинаковые дают более взрослого потомка, а рецепты гибридов открыты в Бестиарии.';
           if (!this.meta.hardcore) {
             specs.push({
               label: 'Переброс партии\n(1💎)',
@@ -1189,9 +1254,52 @@ export class GameScene extends Phaser.Scene {
         const groups = D.WAVES[this.wave - 1];
         const names = [...new Set(groups.map((g) => g.enemy.name))];
         const hasFlying = groups.some((g) => g.enemy.flying);
+        if (this.crossing && sel && sel.kind !== 'sealed') {
+          this.msg.setText('Синтез гибрида в бою: выберите партнёров на поле');
+          const pNames = this.partners.map((p) => this.stats(p).name);
+          let previewLine = '';
+          let canHybrid = false;
+          if (this.partners.length) {
+            const res = this.crossResult([sel, ...this.partners]);
+            if (res && 'hybrid' in res) {
+              previewLine = `\n→ Гибрид: ${res.hybrid.stats.name}`;
+              canHybrid = true;
+            } else if (res && 'level' in res) {
+              previewLine = '\n→ В бою нельзя повышать тир — нужен рецепт нового гибрида';
+            } else {
+              previewLine = '\n→ Нет такого рецепта гибрида';
+            }
+          }
+          const hints = !this.partners.length ? this.hybridRecipeHints(sel, this.fighters()) : '';
+          info = `${this.stats(sel).name}\n× ${pNames.length ? pNames.join(', ') : '(нажмите на другие башни на поле)'}${previewLine}${hints}`;
+          if (canHybrid) {
+            specs.push({ label: `Создать гибрид (${this.partners.length + 1})`, color: 0x7a2a7a, cb: () => this.doBattleCross() });
+          }
+          specs.push({
+            label: 'Отмена',
+            color: 0x4a4a4a,
+            cb: () => {
+              this.crossing = false;
+              this.partners = [];
+              this.refresh();
+            },
+          });
+          break;
+        }
         this.msg.setText(`Волна ${this.wave}: ${names.join(', ')}${hasFlying ? ' ✈️' : ''}`);
         if (!sel) {
-          info = `Враги рвутся к Терминалам 1→2→3 и Суперкомпьютеру [ПК]. Открыто гибридов: ${this.bestiary.size}/${D.HYBRIDS.length}`;
+          info = `Враги рвутся к Терминалам 1→2→3 и Суперкомпьютеру [ПК]. Выведено гибридов: ${this.bestiary.size}/${D.HYBRIDS.length}`;
+        }
+        if (sel && sel.kind !== 'sealed') {
+          specs.push({
+            label: 'В гибрид…',
+            color: 0x7a2a7a,
+            cb: () => {
+              this.crossing = true;
+              this.partners = [];
+              this.refresh();
+            },
+          });
         }
         if (!this.meta.hardcore) {
           specs.push({
@@ -1620,16 +1728,17 @@ export class GameScene extends Phaser.Scene {
       const aa = D.BASE[sp].antiAir ? ' [ПВО ✈️]' : '';
       lines.push(`• ${D.BASE[sp].name}${aa}: ${D.BASE[sp].desc.toLowerCase()}`);
     }
-    lines.push('', `СЕКРЕТНЫЕ ГИБРИДЫ (${this.bestiary.size}/${D.HYBRIDS.length}, +1💎 за открытие)`);
+    lines.push('', `ВСЕ РЕЦЕПТЫ ГИБРИДОВ (выведено ${this.bestiary.size}/${D.HYBRIDS.length}, +1💎 за первый вывод)`);
     for (const h of D.HYBRIDS) {
       const aa = h.stats.antiAir ? ' [ПВО ✈️]' : '';
-      if (this.bestiary.has(h.id)) lines.push(`• ${h.stats.name}${aa} = ${D.parentsText(h)}`);
-      else lines.push(`• ??? (родителей: ${h.parents.length})`);
+      const mark = this.bestiary.has(h.id) ? '✓ ' : '';
+      lines.push(`• ${mark}${h.stats.name}${aa} = ${D.parentsText(h)}`);
     }
     lines.push(
       '',
       'ПРАВИЛА ЛАБОРАТОРИИ',
-      '• Одинаковые вид и возраст: 2–3 родителя дают +1 к возрасту, 4 родителя дают +2.',
+      '• В фазе выбора (после заселения): одинаковые вид и возраст дают +1 к тиру (4 родителя = +2).',
+      '• Во время боя можно объединить стоящие на поле башни в новый гибрид (повышение тира в бою недоступно).',
       '• В фазе стройки можно бесплатно убрать случайно поставленную клетку или снести старый железный блок.',
       '• Враги бегут через Терминалы T1→T2→T3 к Суперкомпьютеру [ПК]. Летающие дроны летят напрямую над стенами!',
     );
@@ -1735,6 +1844,14 @@ export class GameScene extends Phaser.Scene {
       const col = this.partners.includes(u) ? 0xff5ad8 : 0xffe066;
       g.fillStyle(col, 0.28).fillRect(o.x + 1, o.y + 1, D.CELL_W - 2, D.CELL_H - 2);
       g.lineStyle(3, col).strokeRect(o.x + 1, o.y + 1, D.CELL_W - 2, D.CELL_H - 2);
+    }
+    if (this.crossing) {
+      for (const p of this.partners) {
+        if (this.fresh.includes(p)) continue;
+        const o = this.origin(p);
+        g.fillStyle(0xff5ad8, 0.28).fillRect(o.x + 1, o.y + 1, D.CELL_W - 2, D.CELL_H - 2);
+        g.lineStyle(3, 0xff5ad8).strokeRect(o.x + 1, o.y + 1, D.CELL_W - 2, D.CELL_H - 2);
+      }
     }
     if (this.selected) {
       const o = this.origin(this.selected);

@@ -1720,56 +1720,269 @@ export class GameScene extends Phaser.Scene {
     this.overlay = items;
   }
 
-  private openBestiary() {
-    if (this.overlay.length) return;
-    const bg = this.add.rectangle(360, 640, 720, 1280, 0x0b0f0b, 0.96).setInteractive().setDepth(100);
-    const lines: string[] = ['БАЗОВЫЕ ВИДЫ (по летающим дронам попадают только [ПВО])'];
-    for (const sp of D.SPECIES) {
-      const aa = D.BASE[sp].antiAir ? ' [ПВО ✈️]' : '';
-      lines.push(`• ${D.BASE[sp].name}${aa}: ${D.BASE[sp].desc.toLowerCase()}`);
+  private drawMiniUnit(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    color: number,
+    opts: { level?: number; hybrid?: boolean; antiAir?: boolean; scale?: number } = {},
+  ) {
+    const sc = opts.scale ?? 1;
+    const r = (opts.hybrid ? 12 : 9 + (opts.level ?? 0) * 1.4) * sc;
+    const bw = 38 * sc;
+    const bh = 30 * sc;
+    g.fillStyle(0x2c2822).fillRect(cx - bw / 2, cy - bh / 2 + 4 * sc, bw, bh);
+    g.fillStyle(color, 0.45).fillRect(cx - bw / 2, cy - bh / 2 + 4 * sc, bw, bh);
+    g.lineStyle(2, opts.hybrid ? 0xd9b13b : 0x8d959e).strokeRect(cx - bw / 2, cy - bh / 2 + 4 * sc, bw, bh);
+    R.creature(g, cx, cy + r + 2 * sc, r, color, { spikes: opts.hybrid });
+    if (opts.antiAir) {
+      g.fillStyle(0x70e8ff).fillCircle(cx + bw / 2 - 2, cy - bh / 2 + 2, 3.5 * sc);
     }
-    lines.push('', `ВСЕ РЕЦЕПТЫ ГИБРИДОВ (выведено ${this.bestiary.size}/${D.HYBRIDS.length}, +1💎 за первый вывод)`);
-    for (const h of D.HYBRIDS) {
-      const aa = h.stats.antiAir ? ' [ПВО ✈️]' : '';
-      const mark = this.bestiary.has(h.id) ? '✓ ' : '';
-      lines.push(`• ${mark}${h.stats.name}${aa} = ${D.parentsText(h)}`);
-    }
-    lines.push(
-      '',
-      'ПРАВИЛА ЛАБОРАТОРИИ',
-      '• В фазе выбора (после заселения): одинаковые вид и возраст дают +1 к тиру (4 родителя = +2).',
-      '• Во время боя можно объединить стоящие на поле башни в новый гибрид (повышение тира в бою недоступно).',
-      '• В фазе стройки можно бесплатно убрать случайно поставленную клетку или снести старый железный блок.',
-      '• Враги бегут через Терминалы T1→T2→T3 к Суперкомпьютеру [ПК]. Летающие дроны летят напрямую над стенами!',
-    );
-    const textTop = 40;
-    const viewH = 1100;
-    const text = this.add
-      .text(30, textTop, lines.join('\n'), {
-        fontSize: '21px',
-        color: '#e8e0c8',
-        wordWrap: { width: 660 },
-        lineSpacing: 5,
-      })
-      .setDepth(101);
-    const maskG = this.make.graphics({});
-    maskG.fillStyle(0xffffff).fillRect(0, textTop, 720, viewH);
-    const mask = maskG.createGeometryMask();
-    text.setMask(mask);
+  }
 
-    const minY = Math.min(textTop, textTop + viewH - text.height);
+  private openBestiary(initialTab: 'base' | 'hybrids' = 'base') {
+    if (this.overlay.length) return;
+    let tab: 'base' | 'hybrids' = initialTab;
+    const bg = this.add.rectangle(360, 640, 720, 1280, 0x0b0f0b, 0.97).setInteractive().setDepth(100);
+    const title = this.add
+      .text(28, 22, 'ЭНЦИКЛОПЕДИЯ', { fontSize: '26px', fontStyle: 'bold', color: '#ffe9a8' })
+      .setDepth(101);
+    const countTxt = this.add
+      .text(692, 26, `Гибриды: ${this.bestiary.size}/${D.HYBRIDS.length}`, {
+        fontSize: '20px',
+        fontStyle: 'bold',
+        color: '#90e8b8',
+      })
+      .setOrigin(1, 0)
+      .setDepth(101);
+
+    const tabBaseBg = this.add.rectangle(190, 84, 330, 50, 0x26342c).setInteractive().setDepth(101);
+    const tabBaseT = this.add
+      .text(190, 84, `Базовые виды (${D.SPECIES.length})`, { fontSize: '20px', fontStyle: 'bold', color: '#fff' })
+      .setOrigin(0.5)
+      .setDepth(102);
+    const tabHybBg = this.add.rectangle(530, 84, 330, 50, 0x26342c).setInteractive().setDepth(101);
+    const tabHybT = this.add
+      .text(530, 84, `Гибриды и сборка (${D.HYBRIDS.length})`, { fontSize: '20px', fontStyle: 'bold', color: '#fff' })
+      .setOrigin(0.5)
+      .setDepth(102);
+
+    const viewTop = 122;
+    const viewH = 1028;
+    const container = this.add.container(0, viewTop).setDepth(101);
+    const maskG = this.make.graphics({});
+    maskG.fillStyle(0xffffff).fillRect(0, viewTop, 720, viewH);
+    const mask = maskG.createGeometryMask();
+    container.setMask(mask);
+
+    let minY = viewTop;
+    const buildTab = () => {
+      container.removeAll(true);
+      container.y = viewTop;
+
+      tabBaseBg.setFillStyle(tab === 'base' ? 0x3b6e4c : 0x1c2620).setStrokeStyle(2, tab === 'base' ? 0xffe066 : 0x455a4c);
+      tabHybBg.setFillStyle(tab === 'hybrids' ? 0x5c2e6a : 0x1c2620).setStrokeStyle(2, tab === 'hybrids' ? 0xffe066 : 0x455a4c);
+
+      let curY = 6;
+      if (tab === 'base') {
+        // Compact visual legend for Anti-Air
+        const legBg = this.add.rectangle(360, curY + 24, 680, 48, 0x162228).setStrokeStyle(1.5, 0x4088a8);
+        const legT = this.add
+          .text(360, curY + 24, '✈ По летающим врагам бьют только башни с голубым маячком [ПВО]', {
+            fontSize: '17px',
+            fontStyle: 'bold',
+            color: '#90e8ff',
+          })
+          .setOrigin(0.5);
+        container.add([legBg, legT]);
+        curY += 60;
+
+        for (const sp of D.SPECIES) {
+          const info = D.BASE[sp];
+          const s1 = D.speciesStats(sp, 0);
+          const s5 = D.speciesStats(sp, D.MAX_LEVEL);
+          const cardH = 114;
+          const card = this.add.rectangle(360, curY + cardH / 2, 680, cardH, 0x151e18).setStrokeStyle(2, info.color);
+          const g = this.add.graphics();
+          this.drawMiniUnit(g, 74, curY + cardH / 2 - 4, info.color, { level: 2, antiAir: info.antiAir, scale: 1.35 });
+
+          const roleT = this.add.text(132, curY + 12, info.desc + (info.antiAir ? '  [ПВО ✈]' : ''), {
+            fontSize: '21px',
+            fontStyle: 'bold',
+            color: info.antiAir ? '#80ecff' : '#ffe9a8',
+            wordWrap: { width: 430 },
+          });
+          const nameT = this.add
+            .text(682, curY + 14, info.name, { fontSize: '16px', color: '#9ab0a0', fontStyle: 'bold' })
+            .setOrigin(1, 0);
+
+          const extras: string[] = [];
+          if (s1.splash) extras.push(`Область ${s1.splash}`);
+          if (s1.slow) extras.push(`Замедл. ${Math.round(s1.slow * 100)}→${Math.round((s5.slow ?? s1.slow) * 100)}%`);
+          if (s1.poison) extras.push(`Яд ${s1.poison}→${s5.poison}/с`);
+          if (s1.targets) extras.push(`Цели ${s1.targets}→${s5.targets}`);
+          if (s1.crit) extras.push(`Крит ${Math.round(s1.crit * 100)}→${Math.round((s5.crit ?? s1.crit) * 100)}%`);
+          if (s1.aura) extras.push(`Аура +${Math.round(s1.aura * 100)}→${Math.round((s5.aura ?? s1.aura) * 100)}%`);
+
+          const statLine = `Урон: ${s1.dmg} → ${s5.dmg}   ·   Скор.: ${s1.rate}/с   ·   Дальн.: ${s1.range}`;
+          const st1 = this.add.text(132, curY + 46, statLine, { fontSize: '17px', color: '#d8e4d4' });
+          const st2 = this.add.text(132, curY + 74, extras.length ? extras.join(' · ') : 'Чистый урон по одной цели', {
+            fontSize: '16px',
+            color: '#94a89a',
+          });
+          container.add([card, g, roleT, nameT, st1, st2]);
+          curY += cardH + 10;
+        }
+      } else {
+        // Visual rules card for tier upgrades & combat merging
+        const ruleH = 112;
+        const ruleBg = this.add.rectangle(360, curY + ruleH / 2, 680, ruleH, 0x1a1e28).setStrokeStyle(2, 0x5c7898);
+        const rg = this.add.graphics();
+        // Formula 1: 2-3 same -> +1 tier
+        const sampleCol = 0x3f7fe8;
+        this.drawMiniUnit(rg, 52, curY + 34, sampleCol, { level: 0, scale: 0.72 });
+        this.drawMiniUnit(rg, 102, curY + 34, sampleCol, { level: 0, scale: 0.72 });
+        this.drawMiniUnit(rg, 174, curY + 34, sampleCol, { level: 1, scale: 0.85 });
+        const f1a = this.add.text(77, curY + 34, '+', { fontSize: '20px', fontStyle: 'bold', color: '#fff' }).setOrigin(0.5);
+        const f1b = this.add.text(138, curY + 34, '➜', { fontSize: '20px', fontStyle: 'bold', color: '#a8f0ff' }).setOrigin(0.5);
+        const f1c = this.add.text(204, curY + 24, '2–3 один. = +1 тир\n4 один. = +2 тира', {
+          fontSize: '15px',
+          color: '#cfe8ff',
+          fontStyle: 'bold',
+        });
+        const f1d = this.add.text(
+          36,
+          curY + 72,
+          '• Апгрейд тира — только после заселения.   • В бою — сборка гибридов из любых башен на поле.',
+          { fontSize: '15px', color: '#c4d0dc', wordWrap: { width: 640 } },
+        );
+        container.add([ruleBg, rg, f1a, f1b, f1c, f1d]);
+        curY += ruleH + 12;
+
+        // Visual recipe cards for all hybrids
+        for (const h of D.HYBRIDS) {
+          const cardH = 136;
+          const unlocked = this.bestiary.has(h.id);
+          const card = this.add
+            .rectangle(360, curY + cardH / 2, 680, cardH, 0x161c1a)
+            .setStrokeStyle(2, unlocked ? 0xd9b13b : h.stats.color);
+          const g = this.add.graphics();
+          const cardItems: Phaser.GameObjects.GameObject[] = [card, g];
+
+          // Draw parents visually on the left
+          const stepX = h.parents.length >= 4 ? 92 : 104;
+          let px = 66;
+          h.parents.forEach((p, idx) => {
+            const isHybParent = !!p.hybrid;
+            const pHyb = isHybParent ? D.HYBRIDS.find((x) => x.id === p.hybrid) : undefined;
+            const pCol = isHybParent ? (pHyb?.stats.color ?? 0xffffff) : (D.BASE[p.sp!]?.color ?? 0xffffff);
+            const pName = isHybParent ? (pHyb?.stats.name ?? p.hybrid!) : (D.BASE[p.sp!]?.name ?? p.sp!);
+            const pAA = isHybParent ? !!pHyb?.stats.antiAir : !!D.BASE[p.sp!]?.antiAir;
+            this.drawMiniUnit(g, px, curY + 38, pCol, {
+              level: p.level ?? 0,
+              hybrid: isHybParent,
+              antiAir: pAA,
+              scale: 0.92,
+            });
+            const badge = this.add
+              .text(px + 14, curY + 14, isHybParent ? '★' : String((p.level ?? 0) + 1), {
+                fontSize: '12px',
+                fontStyle: 'bold',
+                color: '#111',
+                backgroundColor: '#ffe066',
+                padding: { x: 3, y: 1 },
+              })
+              .setOrigin(0.5);
+            const pLabel = this.add
+              .text(px, curY + 67, pName, { fontSize: '12px', color: '#bfc8be' })
+              .setOrigin(0.5, 0);
+            cardItems.push(badge, pLabel);
+            if (idx < h.parents.length - 1) {
+              const plus = this.add
+                .text(px + stepX / 2, curY + 38, '+', { fontSize: '20px', fontStyle: 'bold', color: '#9ab0a0' })
+                .setOrigin(0.5);
+              cardItems.push(plus);
+            }
+            px += stepX;
+          });
+
+          // Arrow and result hybrid icon on the right
+          const arrowX = Math.max(px - stepX + 54, 495);
+          const arrow = this.add
+            .text(arrowX, curY + 38, '➜', { fontSize: '26px', fontStyle: 'bold', color: '#ffd84a' })
+            .setOrigin(0.5);
+          const resX = 620;
+          this.drawMiniUnit(g, resX, curY + 38, h.stats.color, {
+            hybrid: true,
+            antiAir: !!h.stats.antiAir,
+            scale: 1.25,
+          });
+          if (unlocked) {
+            const chk = this.add
+              .text(resX + 26, curY + 14, '✓', {
+                fontSize: '15px',
+                fontStyle: 'bold',
+                color: '#0b140c',
+                backgroundColor: '#7cff6a',
+                padding: { x: 4, y: 1 },
+              })
+              .setOrigin(0.5);
+            cardItems.push(chk);
+          }
+
+          // Secondary text row at the bottom: compact name + stats
+          const s = h.stats;
+          const parts = [`Урон ${Math.round(s.dmg)}`, `Скор. ${s.rate}/с`, `Дальн. ${s.range}`];
+          if (s.antiAir) parts.push('ПВО ✈');
+          if (s.targets) parts.push(`Цели ${s.targets}`);
+          if (s.splash) parts.push(`Обл. ${s.splash}`);
+          if (s.slow) parts.push(`Замедл. ${Math.round(s.slow * 100)}%`);
+          if (s.poison) parts.push(`Яд ${s.poison}/с`);
+          if (s.crit) parts.push(`Крит ${Math.round(s.crit * 100)}%`);
+          if (s.aura) parts.push(`Аура +${Math.round(s.aura * 100)}%`);
+
+          const botName = this.add.text(36, curY + 90, `${s.name} — ${s.desc}`, {
+            fontSize: '15px',
+            fontStyle: 'bold',
+            color: unlocked ? '#ffe9a8' : '#d8e0d8',
+          });
+          const botStats = this.add.text(36, curY + 111, parts.join(' · '), {
+            fontSize: '14px',
+            color: '#90a898',
+          });
+          cardItems.push(arrow, botName, botStats);
+          container.add(cardItems);
+          curY += cardH + 10;
+        }
+      }
+      minY = Math.min(viewTop, viewTop + viewH - curY);
+    };
+
+    buildTab();
+
+    tabBaseBg.on('pointerdown', () => {
+      if (tab === 'base') return;
+      tab = 'base';
+      buildTab();
+    });
+    tabHybBg.on('pointerdown', () => {
+      if (tab === 'hybrids') return;
+      tab = 'hybrids';
+      buildTab();
+    });
+
     let dragStartY = 0;
-    let textStartY = textTop;
+    let startCY = viewTop;
     bg.on('pointerdown', (p: Phaser.Input.Pointer) => {
       dragStartY = p.y;
-      textStartY = text.y;
+      startCY = container.y;
     });
     const onMove = (p: Phaser.Input.Pointer) => {
       if (!p.isDown) return;
-      text.y = Phaser.Math.Clamp(textStartY + (p.y - dragStartY), minY, textTop);
+      container.y = Phaser.Math.Clamp(startCY + (p.y - dragStartY), minY, viewTop);
     };
     const onWheel = (_p: Phaser.Input.Pointer, _go: unknown, _dx: number, dy: number) => {
-      text.y = Phaser.Math.Clamp(text.y - dy * 0.5, minY, textTop);
+      container.y = Phaser.Math.Clamp(container.y - dy * 0.6, minY, viewTop);
     };
     this.input.on('pointermove', onMove);
     this.input.on('wheel', onWheel);
@@ -1792,7 +2005,21 @@ export class GameScene extends Phaser.Scene {
       .text(545, 1210, 'Новая игра', { fontSize: '26px', fontStyle: 'bold', color: '#fff' })
       .setOrigin(0.5)
       .setDepth(102);
-    this.overlay = [bg, text, maskG, close, closeT, reset, resetT];
+    this.overlay = [
+      bg,
+      title,
+      countTxt,
+      tabBaseBg,
+      tabBaseT,
+      tabHybBg,
+      tabHybT,
+      container,
+      maskG,
+      close,
+      closeT,
+      reset,
+      resetT,
+    ];
     const closeAll = () => {
       this.input.off('pointermove', onMove);
       this.input.off('wheel', onWheel);
